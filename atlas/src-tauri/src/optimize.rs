@@ -217,7 +217,7 @@ fn overlay_write(p: &Path, on: bool) -> std::io::Result<bool> {
 }
 
 /// Asks Steam to quit and waits for it (up to 30 s).
-fn close_steam() -> bool {
+pub fn close_steam() -> bool {
     let Some(sp) = steam::steam_path() else { return false };
     let _ = std::process::Command::new(sp.join("steam.exe")).arg("-shutdown").spawn();
     let t0 = Instant::now();

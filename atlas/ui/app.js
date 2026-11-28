@@ -343,7 +343,76 @@ async function launch(g, btn) {
   }
   finally { setTimeout(() => btn && btn.classList.remove('launching'), 1200); }
 }
-function install(g) { if (g.kind === 'steam') invoke('steam_action', { action: 'install', appId: g.appId }).catch(e => toast(String(e), true)); }
+function install(g) { if (g.kind === 'steam') installDlg(g); }
+const steamInstallWindow = g => invoke('steam_action', { action: 'install', appId: g.appId }).catch(e => toast(String(e), true));
+
+/* ---------- install / uninstall Steam games from Atlas (no Steam dialogs) ---------- */
+const installWatch = {}; // appId -> { at, name }: waiting for Steam to pick up a new install
+let pendingInstall = null; // { g, lib } waiting for the running game to close
+/** Banner for the install/uninstall windows: the game's background with its logo, like its page. */
+function insHero(g, sub, sm) {
+  const hero = L.hero(g)[0] || L.header(g)[0] || '', logo = L.logo(g)[0];
+  return `<div class="ins-hero ${sm ? 'sm' : ''}"${hero ? ` style="background-image:url('${esc(hero)}')"` : ''}>${logo ? `<img class="ins-logo" src="${esc(logo)}" alt="" onerror="this.remove()">` : ''}<div><b>${esc(g.name)}</b><span>${sub}</span></div></div>`;
+}
+async function installDlg(g) {  const info = await invoke('steam_install_info', { appId: g.appId }).catch(() => null);
+  if (!info || !info.canDirect || !info.libraries?.length) return steamInstallWindow(g); // Steam's own window as a fallback
+  if (installWatch[g.appId] || (S.downloads || []).some(d => d.appId === g.appId)) return toast(`${g.name} is already downloading.`);
+  const need = info.size || 0, fits = l => !need || l.free > need * 1.05;
+  let sel = Math.max(0, info.libraries.findIndex(fits));
+  const body = document.createElement('div');
+  body.innerHTML = `${insHero(g, need ? `Download size about ${fmtSize(need)}` : 'Steam shows the size once the download starts')}
+    <div class="ins-lbl">Install to</div>
+    <div class="ins-drives">${info.libraries.map((l, i) => `<button class="ins-drv ${i === sel ? 'on' : ''}" data-i="${i}" ${fits(l) ? '' : 'disabled'}>${I.disk}<div class="ins-d"><b>${esc(l.label)} (${esc(l.drive)})</b><small>${esc(l.path)}</small><span class="ins-bar"><i style="width:${l.total ? Math.round((1 - l.free / l.total) * 100) : 0}%"></i></span></div><span class="ins-free">${fits(l) ? `${fmtSize(l.free)} free` : 'Not enough space'}</span></button>`).join('')}</div>
+    <p class="ins-note">Steam restarts in the background for a few seconds to start the download — no Steam window opens.</p>`;
+  body.querySelectorAll('.ins-drv').forEach(b => b.onclick = () => { sel = +b.dataset.i; body.querySelectorAll('.ins-drv').forEach(x => x.classList.toggle('on', x === b)); });
+  modal({ title: 'Install', body, cls: 'ins', foot: [{ label: 'Cancel', cls: 'ghost' }, { label: 'Install', cls: 'primary', onClick: close => { close(); startInstall(g, info.libraries[sel].path); } }] });
+}
+async function startInstall(g, lib) {
+  if (steamGameRunning()) { pendingInstall = { g, lib }; return toast(`${g.name} will start downloading as soon as you close your game.`); }
+  const done = busy(`Starting the download of ${g.name}…`);
+  try {
+    await invoke('steam_install', { appId: g.appId, library: lib });
+    installWatch[g.appId] = { at: Date.now(), name: g.name };
+    toast(`${g.name} is downloading — follow it in the bottom-left corner.`);
+    load(true).then(refresh).catch(() => {});
+  } catch (e) { toast(String(e), true); } finally { done(); }
+}
+const steamGameRunning = () => Object.keys(S.running || {}).some(k => k.startsWith('s'));
+/** Called by the status poll: finishes or falls back pending installs. */
+function checkInstalls(downloads) {
+  if (pendingInstall && !steamGameRunning()) { const p = pendingInstall; pendingInstall = null; startInstall(p.g, p.lib); }
+  for (const [id, w] of Object.entries(installWatch)) {
+    if (w.checking) continue;
+    w.checking = true;
+    invoke('steam_install_state', { appId: id }).then(state => {
+      w.checking = false;
+      if (state !== 'waiting') { delete installWatch[id]; return; } // Steam has it (even if queued behind other downloads), or it's done
+      // Steam never read it in 2 minutes: remove Atlas' request and use Steam's own installer
+      if (Date.now() - w.at > 120000) {
+        delete installWatch[id];
+        invoke('steam_install_cancel', { appId: id }).then(gone => { if (gone) { toast(`Steam didn't start ${w.name} — opening Steam's installer instead.`); steamInstallWindow({ appId: id }); } });
+      }
+    }).catch(() => { w.checking = false; });
+  }
+}
+async function uninstallDlg(g) {
+  const info = await invoke('steam_uninstall_info', { appId: g.appId }).catch(() => null);
+  if (!info || !info.found) return steamAct('uninstall', g);
+  if (info.busy) return toast(info.busy, true);
+  const body = `${insHero(g, `${fmtSize(info.size)} on ${esc(info.drive)}`, true)}
+    <p class="ins-text">This deletes the game's files from this PC and frees <b>${fmtSize(info.size)}</b>. Your saves in Steam Cloud stay safe, and you can install it again anytime.</p>
+    <p class="ins-note">Steam restarts in the background for a few seconds — no Steam window opens.</p>`;
+  modal({ title: `Uninstall ${g.name}?`, body, cls: 'ins', foot: [{ label: 'Cancel', cls: 'ghost' }, { label: 'Uninstall', cls: 'danger', onClick: async close => {
+    close();
+    const done = busy(`Uninstalling ${g.name}…`);
+    try {
+      const r = await invoke('steam_uninstall', { appId: g.appId });
+      if (r.left?.length) toast(`${g.name} was mostly removed, but ${plural(r.left.length, 'item', 'items')} couldn't be deleted (in use). Steam is running again.`, true);
+      else toast(`${g.name} was uninstalled.`);
+    } catch (e) { toast(String(e), true); } finally { done(); }
+    await load(true).catch(() => {}); refresh();
+  } }] });
+}
 function steamAct(action, g) { invoke('steam_action', { action, appId: g.appId }).catch(e => toast(String(e), true)); }
 function toggleFav(g) { meta(g.key).fav = !g.fav; save(); refresh(); toast(g.fav ? 'Removed from Favorites' : 'Added to Favorites'); }
 function toggleHidden(g) { meta(g.key).hidden = !g.hidden; save(); if (!g.hidden && S.sel === g.key) go('home'); else refresh(); toast(g.hidden ? 'Game is visible again' : 'Game hidden. Find it under the “Hidden” filter.'); }
@@ -416,7 +485,7 @@ function gameMenu(g) {
     { label: 'Properties…', icon: I.gear, action: () => properties(g) },
     { sep: 1 },
     { label: g.hidden ? 'Unhide game' : 'Hide game', icon: g.hidden ? I.eye : I.eyeoff, action: () => toggleHidden(g) },
-    g.kind === 'steam' && g.installed ? { label: 'Uninstall (via Steam)…', icon: I.trash, action: () => steamAct('uninstall', g) } : null,
+    g.kind === 'steam' && g.installed ? { label: 'Uninstall…', icon: I.trash, action: () => uninstallDlg(g) } : null,
     g.kind === 'local' ? { label: 'Remove from library', icon: I.trash, action: () => removeGame(g) } : null,
   ];
 }
@@ -1087,7 +1156,7 @@ function properties(g) {
   });
 }
 /* ---------- Steam friends ---------- */
-let friendsCache = null, friendsTimer = null, friendsErr = '';
+let friendsCache = null, friendsTimer = null, friendsErr = '', friendsSig = '';
 const PSTATE = { 0: 'Offline', 1: 'Online', 2: 'Busy', 3: 'Away', 4: 'Snooze', 5: 'Looking to trade', 6: 'Looking to play' };
 async function loadFriends() {
   const key = S.config?.settings?.steamApiKey;
@@ -1095,7 +1164,15 @@ async function loadFriends() {
   try { friendsCache = await invoke('steam_friends', { key }); friendsErr = ''; }
   catch (e) { friendsErr = String(e); }
   updateFriendCount();
-  const p = document.querySelector('.friends'); if (p) renderFriends(p);
+  // only redraw when something really changed, and then without replaying the entrance animation
+  const sig = JSON.stringify(friendsCache) + friendsErr;
+  const p = document.querySelector('.friends');
+  if (!p || p.dataset.editKey || (sig === friendsSig && p.querySelector('.fr-list'))) { friendsSig = sig; return; }
+  friendsSig = sig;
+  const shown = p.querySelector('.fr-list'), top = shown ? shown.scrollTop : 0;
+  p.classList.toggle('quiet', !!shown);
+  renderFriends(p);
+  const list = p.querySelector('.fr-list'); if (list) list.scrollTop = top;
 }
 function updateFriendCount() {
   const n = (friendsCache || []).filter(f => f.state > 0).length;
@@ -1134,10 +1211,15 @@ function renderFriends(p) {
     const ing = list.filter(f => f.game).sort((a, b) => a.name.localeCompare(b.name));
     const on = list.filter(f => !f.game && f.state > 0).sort((a, b) => a.name.localeCompare(b.name));
     const off = list.filter(f => !f.game && !f.state).sort((a, b) => (b.lastOnline || 0) - (a.lastOnline || 0));
-    const rowF = f => `<div class="fr-row ${f.game ? 'ingame' : f.state ? 'online' : 'offline'}" data-id="${esc(f.id)}"><img src="${esc(f.avatar)}" alt=""><div><b>${esc(f.name)}</b><small>${f.game ? esc(f.game) : f.state ? PSTATE[f.state] || 'Online' : f.lastOnline ? `Last online ${fmtDate(f.lastOnline)}` : 'Offline'}</small></div></div>`;
+    const rowF = f => `<div class="fr-row ${f.game ? 'ingame' : f.state ? 'online' : 'offline'}" data-id="${esc(f.id)}"><img src="${esc(f.avatar)}" alt="" data-l="${esc((f.name || '?').trim().slice(0, 1).toUpperCase())}"><div><b>${esc(f.name)}</b><small>${f.game ? esc(f.game) : f.state ? PSTATE[f.state] || 'Online' : f.lastOnline ? `Last online ${fmtDate(f.lastOnline)}` : 'Offline'}</small></div></div>`;
     const grp = (t, a) => a.length ? `<div class="fr-grp">${t} <span>(${a.length})</span></div>${a.map(rowF).join('')}` : '';
     p.innerHTML = head + (friendsErr ? `<div class="fr-err">${esc(friendsErr)}</div>` : '') +
       (friendsCache ? `<div class="fr-list">${grp('In game', ing)}${grp('Online', on)}${grp('Offline', off)}${list.length ? '' : '<div class="fr-empty">No friends to show.</div>'}</div>` : '<div class="fr-empty">Loading your friends…</div>');
+    // a friend whose avatar doesn't load gets the first letter of their name instead of a broken image
+    p.querySelectorAll('.fr-row img').forEach(im => {
+      const swap = () => { const s = document.createElement('span'); s.className = 'fr-ph'; s.textContent = im.dataset.l; im.replaceWith(s); };
+      if (im.complete && !im.naturalWidth) swap(); else im.onerror = swap;
+    });
     p.querySelectorAll('.fr-row').forEach(r => r.onclick = e => showMenu(e.clientX, e.clientY, [
       { label: 'Message on Steam', icon: I.edit, action: () => invoke('steam_action', { action: 'message', appId: r.dataset.id }).catch(x => toast(String(x), true)) },
       { label: 'View profile', icon: I.user, action: () => invoke('steam_action', { action: 'profile', appId: r.dataset.id }).catch(x => toast(String(x), true)) },
@@ -1176,10 +1258,14 @@ function paintDownloads() {
   if (!list.length) { bar?.remove(); }
   else {
     if (!bar) { bar = frag('<div class="dlbar"></div>'); document.querySelector('.side-bottom').before(bar); }
-    const d = list.find(x => x.state === 'downloading') || list[0];
+    const d = list.find(x => x.state === 'downloading' && x.total) || list.find(x => x.total) || list[0];
     const pct = d.total ? Math.min(100, d.done / d.total * 100) : 0;
     const g = byKey('s' + d.appId) || { appId: d.appId, name: d.name, assets: {} };
-    bar.innerHTML = `<div class="dl-ic"></div><div class="dl-t"><b></b><small>${dlLabel[d.state]}${d.state === 'downloading' ? ` · ${fmtSpeed(d.speed)}` : ''} · ${Math.floor(pct)}%${list.length > 1 ? ` · +${list.length - 1} more` : ''}</small><div class="dl-bar ${d.state}"><i style="width:${pct}%"></i></div></div>`;
+    const bits = d.total
+      ? [dlLabel[d.state], d.state === 'downloading' && d.speed > 1024 ? fmtSpeed(d.speed) : '', `${Math.floor(pct)}%`]
+      : ['Queued'];
+    if (list.length > 1) bits.push(`+${list.length - 1} more`);
+    bar.innerHTML = `<div class="dl-ic"></div><div class="dl-t"><b></b><small>${bits.filter(Boolean).join(' · ')}</small><div class="dl-bar ${d.total ? d.state : 'wait'}"><i style="width:${pct}%"></i></div></div>`;
     bar.querySelector('b').textContent = d.name || g.name;
     bar.querySelector('.dl-ic').appendChild(iconEl(g));
     bar.onclick = () => go('game', { sel: 's' + d.appId });
@@ -1189,8 +1275,16 @@ function paintDownloads() {
     const d = list.find(x => 's' + x.appId === box.dataset.key);
     if (!d) { box.remove(); return; }
     const pct = d.total ? Math.min(100, d.done / d.total * 100) : 0;
+    if (!d.total) { // Steam has it but hasn't started it yet (often behind another download)
+      const ahead = list.find(x => x !== d && x.total && x.state === 'downloading');
+      box.innerHTML = `<div class="gd-top"><b>Queued</b></div><div class="dl-bar big wait"><i></i></div>
+        <div class="gd-meta">${ahead ? `Starts after ${esc(ahead.name)} finishes` : 'Steam is getting the download ready…'}</div>`;
+      return;
+    }
+    const meta = [`${fmtSize(d.done)} of ${fmtSize(d.total)}`];
+    if (d.state === 'downloading' && d.speed > 1024) meta.push(fmtSpeed(d.speed), fmtEta(d));
     box.innerHTML = `<div class="gd-top"><b>${dlLabel[d.state]}</b><span>${Math.floor(pct)}%</span></div><div class="dl-bar big ${d.state}"><i style="width:${pct}%"></i></div>
-      <div class="gd-meta">${fmtSize(d.done)} of ${fmtSize(d.total)}${d.state === 'downloading' ? ` · ${fmtSpeed(d.speed)} · ${fmtEta(d)}` : ''}</div>`;
+      <div class="gd-meta">${meta.filter(Boolean).join(' · ')}</div>`;
   }
 }
 
@@ -1377,7 +1471,7 @@ function steamProperties(g) {
   body.querySelector('[data-a=noimg]').onclick = () => { delete m.cover; inp.value = ''; save(); refresh(); };
   const sw = body.querySelector('[data-a=hide]'); sw.onclick = () => { sw.classList.toggle('on'); m.hidden = sw.classList.contains('on'); save(); refresh(); };
   body.querySelector('[data-a=sp]').onclick = () => steamAct('properties', g);
-  const un = body.querySelector('[data-a=un]'); if (un) un.onclick = () => steamAct('uninstall', g);
+  const un = body.querySelector('[data-a=un]'); if (un) un.onclick = () => uninstallDlg(g);
   modal({ title: 'Properties', sub: g.name, body, foot: [{ label: 'Done', cls: 'primary' }] });
 }
 
@@ -1991,10 +2085,17 @@ async function load(force) {
   GAMES = allGames();
 }
 let lastStatus = '';
+let lastInstalled = null;
 async function refreshStatus() {
   try {
     const st = await invoke('get_status');
+    // a game was installed/uninstalled in Steam, or a download just finished: read the library again
+    const dlIds = (st.downloads || []).map(d => d.appId);
+    const finished = (S.downloads || []).some(d => !dlIds.includes(d.appId));
+    if ((lastInstalled !== null && st.installedSig !== lastInstalled) || finished) load(true).then(refresh).catch(() => {});
+    lastInstalled = st.installedSig;
     trackDownloads(st.downloads);
+    checkInstalls(st.downloads || []);
     const sig = JSON.stringify({ stats: st.stats, running: st.running, dl: (st.downloads || []).map(d => d.appId + d.state).join() });
     if (sig === lastStatus) return;
     const first = !lastStatus; lastStatus = sig;

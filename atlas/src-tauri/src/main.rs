@@ -5,6 +5,7 @@ mod discord;
 mod optimize;
 mod scan;
 mod steam;
+mod steamops;
 mod store;
 mod vdf;
 mod winproc;
@@ -53,7 +54,7 @@ async fn get_library(cache: tauri::State<'_, SteamCache>, force: bool) -> Result
 
 #[tauri::command]
 fn get_status() -> Value {
-    json!({ "stats": store::load_stats(), "running": running_now(), "downloads": steam::downloads() })
+    json!({ "stats": store::load_stats(), "running": running_now(), "downloads": steam::downloads(), "installedSig": steam::installed_sig() })
 }
 
 #[tauri::command]
@@ -383,6 +384,43 @@ fn steam_launch_options(app_id: String) -> String {
     app_id.parse::<u32>().map(steam::launch_options).unwrap_or_default()
 }
 
+fn app_num(app_id: &str) -> Result<u32, String> {
+    app_id.parse::<u32>().map_err(|_| "Invalid AppID".to_string())
+}
+
+/// Libraries, free space and size for Atlas' own install window.
+#[tauri::command]
+async fn steam_install_info(app_id: String) -> Result<Value, String> {
+    Ok(steamops::install_info(app_num(&app_id)?))
+}
+
+/// Installs a Steam game into the chosen library without Steam's dialog.
+#[tauri::command]
+async fn steam_install(app_id: String, library: String) -> Result<(), String> {
+    steamops::install(app_num(&app_id)?, &library)
+}
+
+#[tauri::command]
+async fn steam_install_state(app_id: String) -> Result<String, String> {
+    Ok(steamops::install_state(app_num(&app_id)?).to_string())
+}
+
+#[tauri::command]
+async fn steam_install_cancel(app_id: String) -> Result<bool, String> {
+    Ok(steamops::install_cancel(app_num(&app_id)?))
+}
+
+#[tauri::command]
+async fn steam_uninstall_info(app_id: String) -> Result<Value, String> {
+    Ok(steamops::uninstall_info(app_num(&app_id)?))
+}
+
+/// Uninstalls a Steam game without Steam's dialog.
+#[tauri::command]
+async fn steam_uninstall(app_id: String) -> Result<Value, String> {
+    steamops::uninstall(app_num(&app_id)?)
+}
+
 /// Turns a single Steam optimization on or off.
 #[tauri::command]
 async fn steam_opt_set(key: String, optimized: bool, close: bool) -> Value {
@@ -504,6 +542,12 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(SteamCache(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
+            steam_install_info,
+            steam_install,
+            steam_install_cancel,
+            steam_install_state,
+            steam_uninstall_info,
+            steam_uninstall,
             get_library,
             get_status,
             save_config,

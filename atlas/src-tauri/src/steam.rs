@@ -322,7 +322,7 @@ pub fn is_valid_steam(p: &Path) -> bool {
     is_steam_dir(p)
 }
 
-fn read_vdf(p: &Path) -> Option<Vdf> {
+pub fn read_vdf(p: &Path) -> Option<Vdf> {
     let bytes = fs::read(p).ok()?;
     Some(vdf::parse(&String::from_utf8_lossy(&bytes)))
 }
@@ -366,6 +366,38 @@ struct Installed {
     size: u64,
 }
 
+/// Every Steam library folder on this PC (the Steam folder itself first).
+pub fn library_paths() -> Vec<PathBuf> {
+    steam_path().map(|sp| libraries(&sp)).unwrap_or_default()
+}
+
+/// What Atlas needs to install a game itself: (name, install folder, size).
+pub fn install_meta(id: u32) -> Option<(String, Option<String>, Option<u64>)> {
+    let sp = steam_path()?;
+    let mut set = HashSet::new();
+    set.insert(id);
+    let m = appinfo(&sp, &set).remove(&id)?;
+    Some((m.name, m.installdir, m.size))
+}
+
+pub fn folder_size(d: &Path) -> u64 {
+    dir_size(d)
+}
+
+/// Cheap fingerprint of what Steam has installed: the app manifests in every library.
+/// Steam deletes a game's manifest when it is uninstalled, so this changes right away.
+pub fn installed_sig() -> String {
+    let Some(sp) = steam_path() else { return String::new() };
+    let mut names: Vec<String> = libraries(&sp)
+        .iter()
+        .filter_map(|lib| fs::read_dir(lib.join("steamapps")).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()))
+        .filter(|f| f.starts_with("appmanifest_") && f.ends_with(".acf"))
+        .collect();
+    names.sort();
+    names.join(",")
+}
+
 fn installed(libs: &[PathBuf]) -> HashMap<u32, Installed> {
     let mut out = HashMap::new();
     for lib in libs {
@@ -379,6 +411,12 @@ fn installed(libs: &[PathBuf]) -> HashMap<u32, Installed> {
             let Some(root) = read_vdf(&e.path()) else { continue };
             let Some(st) = root.get("AppState") else { continue };
             let Some(id) = st.get_str("appid").and_then(|s| s.parse::<u32>().ok()) else { continue };
+            // a first install still downloading isn't playable yet (StateFlags bit 4 = fully installed)
+            if let Some(flags) = st.get_str("StateFlags").and_then(|s| s.parse::<u64>().ok()) {
+                if flags & 4 == 0 {
+                    continue;
+                }
+            }
             out.insert(
                 id,
                 Installed {
@@ -472,6 +510,39 @@ pub struct Meta {
     pub typ: String,
     pub icon: Option<String>,
     pub logo_pos: Option<LogoPos>,
+    /// folder name under steamapps\common
+    pub installdir: Option<String>,
+    /// download size of the Windows depots, when Steam's cache knows it
+    pub size: Option<u64>,
+}
+
+/// Rough size of a game: the Windows/English depots it would download.
+fn depots_size(depots: &B) -> Option<u64> {
+    let B::O(list) = depots else { return None };
+    let mut total = 0u64;
+    for (k, d) in list {
+        if k.parse::<u32>().is_err() || d.get("depotfromapp").is_some() || d.get("sharedinstall").is_some() || d.get("dlcappid").is_some() {
+            continue;
+        }
+        if let Some(cfg) = d.get("config") {
+            if cfg.get("oslist").and_then(|x| x.s()).map(|os| !os.is_empty() && !os.contains("windows")).unwrap_or(false) {
+                continue;
+            }
+            if cfg.get("language").and_then(|x| x.s()).map(|l| !l.is_empty() && l != "english").unwrap_or(false) {
+                continue;
+            }
+            if cfg.get("lowviolence").is_some() {
+                continue;
+            }
+        }
+        let num = |b: Option<&B>| b.and_then(|x| x.s()).and_then(|s| s.parse::<u64>().ok());
+        let size = num(d.get("maxsize")).or_else(|| {
+            let p = d.get("manifests")?.get("public")?;
+            num(Some(p)).or_else(|| num(p.get("size")))
+        });
+        total += size.unwrap_or(0);
+    }
+    (total > 0).then_some(total)
 }
 
 struct Cur<'a> {
@@ -607,9 +678,12 @@ fn appinfo(sp: &Path, wanted: &HashSet<u32>) -> HashMap<u32, Meta> {
             if let Some(root) = read_bin(&mut k, table.as_deref(), 0) {
                 let root = B::O(root);
                 if let Some(common) = root.get("appinfo").and_then(|a| a.get("common")) {
+                    let ai = root.get("appinfo");
                     out.insert(
                         appid,
                         Meta {
+                            installdir: ai.and_then(|a| a.get("config")).and_then(|c| c.get("installdir")).and_then(|x| x.s()).map(|s| s.to_string()),
+                            size: ai.and_then(|a| a.get("depots")).and_then(depots_size),
                             name: common.get("name").and_then(|x| x.s()).unwrap_or("").to_string(),
                             typ: common.get("type").and_then(|x| x.s()).unwrap_or("").to_lowercase(),
                             icon: common.get("icon").and_then(|x| x.s()).map(|s| s.to_string()),

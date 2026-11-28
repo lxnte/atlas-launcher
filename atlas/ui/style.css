@@ -930,6 +930,7 @@ body.oled .friends { background: #050505; }
 .fr-grp span { color: var(--dim); font-weight: 600; }
 .fr-row { display: flex; align-items: center; gap: 11px; padding: 7px 10px; border-radius: 3px; cursor: pointer; transition: background .12s; animation: rise .4s var(--ease-out) both; }
 .fr-row:hover { background: rgba(255, 255, 255, .06); }
+.friends.quiet .fr-row { animation: none; }
 .fr-row img { width: 34px; height: 34px; border-radius: 3px; flex: none; box-shadow: 0 0 0 2px #6b7079; }
 .fr-row > div { min-width: 0; }
 .fr-row b { display: block; font-weight: 500; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -940,7 +941,11 @@ body.oled .friends { background: #050505; }
 .fr-row.online img { box-shadow: 0 0 0 2px #57cbde; }
 .fr-row.online b { color: #c8eaf2; }
 .fr-row.online small { color: #57cbde; }
-.fr-row.offline { opacity: .55; }
+/* dim the contents, not the row: the row's entrance animation owns its opacity */
+.fr-row.offline > * { opacity: .55; }
+.fr-ph { width: 34px; height: 34px; border-radius: 3px; flex: none; display: flex; align-items: center; justify-content: center; background: #2c3038; color: #c6cbd1; font-weight: 600; font-size: 15px; box-shadow: 0 0 0 2px #6b7079; }
+.fr-row.ingame .fr-ph { box-shadow: 0 0 0 2px #90ba3c; }
+.fr-row.online .fr-ph { box-shadow: 0 0 0 2px #57cbde; }
 .fr-row.offline b { color: #b8bcbf; }
 .fr-row.offline small { color: #7d8590; }
 .fr-setup { padding: 4px 18px 18px; color: var(--text-2); font-size: 13px; line-height: 1.55; overflow-y: auto; }
@@ -1015,3 +1020,35 @@ body.oled .friends { background: #050505; }
 .opt-row > div { flex: 1; min-width: 0; }
 .ck-row.on:not(.done), .opt-row.on { background: var(--sel); }
 body.oled .ck-row.on:not(.done), body.oled .opt-row.on { background: #141418; }
+
+/* ---------- install / uninstall windows ---------- */
+.modal.ins { width: 560px; }
+.ins-hero { position: relative; height: 150px; border-radius: 4px; overflow: hidden; background: #0f141b center / cover no-repeat; display: flex; align-items: flex-end; box-shadow: 0 0 0 1px rgba(255, 255, 255, .06) inset; }
+.ins-hero::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 30%, rgba(8, 11, 16, .92)); }
+.ins-hero > div { position: relative; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; }
+.ins-hero b { font-size: 19px; font-weight: 600; color: #fff; text-shadow: 0 2px 8px rgba(0, 0, 0, .6); }
+.ins-hero span { font-size: 12.5px; color: #b8c4d0; }
+.ins-hero.sm { height: 110px; }
+.ins-lbl { margin: 18px 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #8b929a; }
+.ins-drives { display: flex; flex-direction: column; gap: 6px; }
+.ins-drv { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 4px; text-align: left; color: #dfe3e8; background: var(--row-bg, #262930); box-shadow: inset 0 0 0 1px transparent; transition: background .15s, box-shadow .2s; }
+.ins-drv:hover:not(:disabled) { background: var(--row-hover, #2e3139); }
+.ins-drv.on { background: var(--sel, #3a3d45); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), .7); }
+.ins-drv:disabled { opacity: .45; cursor: not-allowed; }
+.ins-drv > .ico { width: 20px; height: 20px; flex: none; color: #9aa3ad; }
+.ins-drv.on > .ico { color: var(--accent-2); }
+.ins-d { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ins-d b { font-weight: 500; font-size: 14px; }
+.ins-d small { font-size: 11.5px; color: #7d8590; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ins-bar { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .08); overflow: hidden; margin-top: 3px; }
+.ins-bar i { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--inst-a), var(--inst-b)); }
+.ins-free { font-size: 12.5px; color: #a7b0ba; white-space: nowrap; }
+.ins-drv.on .ins-free { color: var(--accent-2); }
+.ins-note { margin: 14px 0 0; font-size: 12px; color: #7d8590; }
+.ins-text { margin: 16px 0 0; font-size: 14px; line-height: 1.5; color: #c6cbd1; }
+body.oled .ins-drv { background: #0e0e10; }
+.ins-logo { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); max-width: 46%; max-height: 52%; object-fit: contain; filter: drop-shadow(0 4px 14px rgba(0, 0, 0, .55)); }
+.ins-hero.sm .ins-logo { top: 38%; max-height: 46%; }
+/* waiting for Steam: a soft moving shimmer instead of an empty bar */
+.dl-bar.wait i { width: 35% !important; animation: dlWait 1.4s ease-in-out infinite; opacity: .7; }
+@keyframes dlWait { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
